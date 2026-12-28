@@ -88,7 +88,7 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                  headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=360) as resp:
+        with urllib.request.urlopen(req, timeout=180) as resp:
             status = getattr(resp, "status", 200)
             raw = resp.read().decode("utf-8", "replace").lstrip("\ufeff")
     except Exception as exc:  # noqa: BLE001 - 任何通道失败都回退下一个
@@ -126,7 +126,7 @@ def _anthropic_messages(url: str, api_key: str, model: str, system: str, user: s
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                  headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=360) as resp:
+        with urllib.request.urlopen(req, timeout=180) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         parts = data.get("content") or []
         text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
@@ -181,12 +181,12 @@ def _try_mimo(system: str, user: str) -> str | None:
 
     discovered = _probe_mimo_models(base, key)
     skip_words = ("asr", "tts", "voice", "audio", "speech")
-    chat_ids = [m for m in discovered if not any(w in m.lower() for w in skip_words)]
-    chat_ids.sort(key=lambda m: (0 if "pro" in m.lower() else 1 if "flash" in m.lower() else 2, m))
-    for extra in ("mimo-v2.6-pro", "mimo-v2.6-pro-ultraspeed", "mimo-v2.6-flash",
-                  "mimo-v2.5-pro", "mimo-v2.5"):
-        if extra not in chat_ids:
-            chat_ids.append(extra)
+    preferred = ["mimo-v2.6-pro-ultraspeed", "mimo-v2.6-flash", "mimo-v2.6-pro",
+                 "mimo-v2.5-pro", "mimo-v2.5"]
+    chat_ids: list[str] = []
+    for m in preferred + discovered:
+        if m not in chat_ids and not any(w in m.lower() for w in skip_words):
+            chat_ids.append(m)
     log(f"  MiMo 候选模型({len(chat_ids)}): {chat_ids[:12]}")
 
     for model in chat_ids[:12]:
