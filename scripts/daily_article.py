@@ -87,8 +87,10 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
         headers.update(extra_headers)
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                  headers=headers, method="POST")
+    t0 = datetime.now(BJ)
+    log(f"  -> {url} [{model}] max_tokens={max_tokens}")
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with urllib.request.urlopen(req, timeout=600) as resp:
             status = getattr(resp, "status", 200)
             raw = resp.read().decode("utf-8", "replace").lstrip("\ufeff")
     except Exception as exc:  # noqa: BLE001 - 任何通道失败都回退下一个
@@ -98,8 +100,9 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
                 body = exc.read().decode("utf-8", "replace")[:200]
             except Exception:  # noqa: BLE001
                 pass
-        log(f"  ! openai {url} [{model}]: {exc} {body}")
+        log(f"  ! openai {url} [{model}] after {(datetime.now(BJ) - t0).total_seconds():.0f}s: {exc} {body}")
         return None
+    log(f"  <- {model} ok in {(datetime.now(BJ) - t0).total_seconds():.0f}s status={status}")
     try:
         data = json.loads(raw)
         choice = data["choices"][0]
@@ -129,7 +132,7 @@ def _anthropic_messages(url: str, api_key: str, model: str, system: str, user: s
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                  headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with urllib.request.urlopen(req, timeout=600) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         parts = data.get("content") or []
         text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
@@ -189,7 +192,7 @@ def _try_mimo(system: str, user: str) -> str | None:
     for m in preferred + discovered:
         if m not in chat_ids and not any(w in m.lower() for w in skip_words):
             chat_ids.append(m)
-    chat_ids = chat_ids[:4]
+    chat_ids = chat_ids[:2]
     log(f"  MiMo 候选模型({len(chat_ids)}): {chat_ids}")
 
     for model in chat_ids:
@@ -197,7 +200,7 @@ def _try_mimo(system: str, user: str) -> str | None:
         if out:
             log(f"  LLM: MiMo openai-compat {model}")
             return out
-    for model in chat_ids[:2]:
+    for model in chat_ids[:1]:
         out = _anthropic_messages(f"{base}/anthropic/v1/messages", key, model, system, user)
         if out:
             log(f"  LLM: MiMo anthropic {model}")
