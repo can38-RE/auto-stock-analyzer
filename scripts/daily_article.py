@@ -410,6 +410,13 @@ def send_failure_notice(exc: BaseException) -> None:
 # ---------------------------------------------------------------- 主流程
 
 def main() -> int:
+    if "--test-llm" in sys.argv:
+        raw = generate_article(SYSTEM_PROMPT, "这是通道自检。请写一篇 300 字以内的短文，主题任选，严格遵守输出格式。")
+        title, body = parse_article(raw)
+        log(f"[test-llm] 标题: {title}")
+        log(f"[test-llm] 正文字符数: {len(body)}")
+        return 0
+
     now = datetime.now(BJ)
     date_key = now.strftime("%Y-%m-%d")
     weekday_cn = WEEKDAY_CN[now.weekday()]

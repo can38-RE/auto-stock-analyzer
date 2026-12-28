@@ -5,6 +5,11 @@ on:
     # 北京时间 0:37（UTC 前一天 16:37），落在用户要求的 0:00–7:00 窗口内
     - cron: '37 16 * * *'
   workflow_dispatch:
+    inputs:
+      test_llm:
+        description: '仅测试 LLM 生成通道，不保存、不发信'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,7 +35,12 @@ jobs:
           QQ_SMTP_AUTH_CODE: ${{ secrets.QQ_SMTP_AUTH_CODE }}
           RECEIVER_EMAIL: 437590034@qq.com
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python scripts/daily_article.py
+        run: |
+          if [ "${{ inputs.test_llm }}" = "true" ]; then
+            python scripts/daily_article.py --test-llm
+          else
+            python scripts/daily_article.py
+          fi
 
       - name: Commit article
         run: |
