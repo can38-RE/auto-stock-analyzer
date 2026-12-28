@@ -69,7 +69,7 @@ def log(msg: str) -> None:
 # ---------------------------------------------------------------- LLM 通道
 
 def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
-                 extra_headers: dict | None = None, max_tokens: int = 8192) -> str | None:
+                 extra_headers: dict | None = None, max_tokens: int = 4000) -> str | None:
     payload = {
         "model": model,
         "messages": [
@@ -88,7 +88,7 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                  headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        with urllib.request.urlopen(req, timeout=120) as resp:
             status = getattr(resp, "status", 200)
             raw = resp.read().decode("utf-8", "replace").lstrip("\ufeff")
     except Exception as exc:  # noqa: BLE001 - 任何通道失败都回退下一个
@@ -102,7 +102,10 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
         return None
     try:
         data = json.loads(raw)
-        content = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
+        if choice.get("finish_reason"):
+            log(f"  finish_reason={choice['finish_reason']}")
         return content.strip() if content else None
     except Exception:  # noqa: BLE001
         log(f"  ! openai {url} [{model}]: bad response status={status} body={raw[:200]!r}")
@@ -110,7 +113,7 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
 
 
 def _anthropic_messages(url: str, api_key: str, model: str, system: str, user: str,
-                        max_tokens: int = 8192) -> str | None:
+                        max_tokens: int = 4000) -> str | None:
     payload = {
         "model": model,
         "system": system,
@@ -126,7 +129,7 @@ def _anthropic_messages(url: str, api_key: str, model: str, system: str, user: s
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                  headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         parts = data.get("content") or []
         text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
@@ -181,20 +184,20 @@ def _try_mimo(system: str, user: str) -> str | None:
 
     discovered = _probe_mimo_models(base, key)
     skip_words = ("asr", "tts", "voice", "audio", "speech")
-    preferred = ["mimo-v2.6-pro-ultraspeed", "mimo-v2.6-flash", "mimo-v2.6-pro",
-                 "mimo-v2.5-pro", "mimo-v2.5"]
+    preferred = ["mimo-v2.6-flash", "mimo-v2.6-pro-ultraspeed", "mimo-v2.6-pro"]
     chat_ids: list[str] = []
     for m in preferred + discovered:
         if m not in chat_ids and not any(w in m.lower() for w in skip_words):
             chat_ids.append(m)
-    log(f"  MiMo 候选模型({len(chat_ids)}): {chat_ids[:12]}")
+    chat_ids = chat_ids[:4]
+    log(f"  MiMo 候选模型({len(chat_ids)}): {chat_ids}")
 
-    for model in chat_ids[:12]:
+    for model in chat_ids:
         out = _openai_chat(f"{base}/v1/chat/completions", key, model, system, user)
         if out:
             log(f"  LLM: MiMo openai-compat {model}")
             return out
-    for model in chat_ids[:4]:
+    for model in chat_ids[:2]:
         out = _anthropic_messages(f"{base}/anthropic/v1/messages", key, model, system, user)
         if out:
             log(f"  LLM: MiMo anthropic {model}")
