@@ -69,7 +69,7 @@ def log(msg: str) -> None:
 # ---------------------------------------------------------------- LLM 通道
 
 def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
-                 extra_headers: dict | None = None, max_tokens: int = 4096) -> str | None:
+                 extra_headers: dict | None = None, max_tokens: int = 8192) -> str | None:
     payload = {
         "model": model,
         "messages": [
@@ -110,7 +110,7 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
 
 
 def _anthropic_messages(url: str, api_key: str, model: str, system: str, user: str,
-                        max_tokens: int = 4096) -> str | None:
+                        max_tokens: int = 8192) -> str | None:
     payload = {
         "model": model,
         "system": system,
@@ -179,22 +179,22 @@ def _try_mimo(system: str, user: str) -> str | None:
         return None
     base = os.environ.get("MIMO_BASE_URL", "https://token-plan-cn.xiaomimimo.com").rstrip("/")
 
-    candidates: list[str] = []
-    for mid in _probe_mimo_models(base, key):
-        if mid not in candidates:
-            candidates.append(mid)
-    for extra in ("mimo-v2.5-pro", "mimo-v2.5", "MiMo-V2.5-Pro", "MiMo-V2.5",
-                  "mimo-v2.5-pro-chat", "mimo-v2.5-chat", "MiMo-7B-RL", "MiMo"):
-        if extra not in candidates:
-            candidates.append(extra)
-    log(f"  MiMo 候选模型({len(candidates)}): {candidates[:12]}")
+    discovered = _probe_mimo_models(base, key)
+    skip_words = ("asr", "tts", "voice", "audio", "speech")
+    chat_ids = [m for m in discovered if not any(w in m.lower() for w in skip_words)]
+    chat_ids.sort(key=lambda m: (0 if "pro" in m.lower() else 1 if "flash" in m.lower() else 2, m))
+    for extra in ("mimo-v2.6-pro", "mimo-v2.6-pro-ultraspeed", "mimo-v2.6-flash",
+                  "mimo-v2.5-pro", "mimo-v2.5"):
+        if extra not in chat_ids:
+            chat_ids.append(extra)
+    log(f"  MiMo 候选模型({len(chat_ids)}): {chat_ids[:12]}")
 
-    for model in candidates[:15]:
+    for model in chat_ids[:12]:
         out = _openai_chat(f"{base}/v1/chat/completions", key, model, system, user)
         if out:
             log(f"  LLM: MiMo openai-compat {model}")
             return out
-    for model in candidates[:6]:
+    for model in chat_ids[:4]:
         out = _anthropic_messages(f"{base}/anthropic/v1/messages", key, model, system, user)
         if out:
             log(f"  LLM: MiMo anthropic {model}")
@@ -447,7 +447,14 @@ def send_failure_notice(exc: BaseException) -> None:
 
 def main() -> int:
     if "--test-llm" in sys.argv:
-        raw = generate_article(SYSTEM_PROMPT, "这是通道自检。请写一篇 300 字以内的短文，主题任选，严格遵守输出格式。")
+        probe_now = datetime.now(BJ)
+        probe_cat = CATEGORIES[probe_now.toordinal() % len(CATEGORIES)]
+        probe_user = (
+            f"今天是 {probe_now.strftime('%Y-%m-%d')}（星期{WEEKDAY_CN[probe_now.weekday()]}）。\n"
+            f"今天的领域：{probe_cat}\n\n"
+            "请写今天的这篇文章。"
+        )
+        raw = generate_article(SYSTEM_PROMPT, probe_user)
         title, body = parse_article(raw)
         log(f"[test-llm] 标题: {title}")
         log(f"[test-llm] 正文字符数: {len(body)}")
