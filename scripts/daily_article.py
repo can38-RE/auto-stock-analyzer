@@ -69,7 +69,8 @@ def log(msg: str) -> None:
 # ---------------------------------------------------------------- LLM 通道
 
 def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
-                 extra_headers: dict | None = None, max_tokens: int = 4000) -> str | None:
+                 extra_headers: dict | None = None, max_tokens: int = 4000,
+                 extra_payload: dict | None = None) -> str | None:
     payload = {
         "model": model,
         "messages": [
@@ -79,6 +80,8 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
         "max_tokens": max_tokens,
         "temperature": 0.9,
     }
+    if extra_payload:
+        payload.update(extra_payload)
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
@@ -106,17 +109,25 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
     try:
         data = json.loads(raw)
         choice = data["choices"][0]
-        content = choice["message"]["content"]
-        if choice.get("finish_reason"):
-            log(f"  finish_reason={choice['finish_reason']}")
-        return content.strip() if content else None
+        message = choice.get("message") or {}
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(
+                (c.get("text") or c.get("content") or "") for c in content if isinstance(c, dict)
+            )
+        content = (content or "").strip()
+        reasoning = (message.get("reasoning_content") or message.get("reasoning") or "")
+        if isinstance(reasoning, list):
+            reasoning = str(reasoning)
+        log(f"  finish_reason={choice.get('finish_reason')} content_len={len(content)} reasoning_len={len(reasoning or '')}")
+        return content or None
     except Exception:  # noqa: BLE001
         log(f"  ! openai {url} [{model}]: bad response status={status} body={raw[:200]!r}")
         return None
 
 
 def _anthropic_messages(url: str, api_key: str, model: str, system: str, user: str,
-                        max_tokens: int = 4000) -> str | None:
+                        max_tokens: int = 8000) -> str | None:
     payload = {
         "model": model,
         "system": system,
@@ -186,20 +197,28 @@ def _try_mimo(system: str, user: str) -> str | None:
     base = os.environ.get("MIMO_BASE_URL", "https://token-plan-cn.xiaomimimo.com").rstrip("/")
 
     discovered = _probe_mimo_models(base, key)
-    skip_words = ("asr", "tts", "voice", "audio", "speech")
-    preferred = ["mimo-v2.6-flash", "mimo-v2.6-pro-ultraspeed", "mimo-v2.6-pro"]
+    skip_words = ("asr", "tts", "voice", "audio", "speech", "ultraspeed")
+    preferred = ["mimo-v2.6-flash", "mimo-v2.6-pro"]
     chat_ids: list[str] = []
     for m in preferred + discovered:
         if m not in chat_ids and not any(w in m.lower() for w in skip_words):
             chat_ids.append(m)
-    chat_ids = chat_ids[:2]
+    chat_ids = chat_ids[:3]
     log(f"  MiMo 候选模型({len(chat_ids)}): {chat_ids}")
 
+    variants = [
+        ("low-effort", {"reasoning_effort": "low"}, 12000),
+        ("no-think", {"enable_thinking": False}, 8000),
+        ("plain-big", {}, 16384),
+    ]
     for model in chat_ids:
-        out = _openai_chat(f"{base}/v1/chat/completions", key, model, system, user)
-        if out:
-            log(f"  LLM: MiMo openai-compat {model}")
-            return out
+        for label, extra, mt in variants:
+            log(f"  尝试 {model} 变体 {label}")
+            out = _openai_chat(f"{base}/v1/chat/completions", key, model,
+                               system, user, max_tokens=mt, extra_payload=extra)
+            if out:
+                log(f"  LLM: MiMo {model} ({label})")
+                return out
     for model in chat_ids[:1]:
         out = _anthropic_messages(f"{base}/anthropic/v1/messages", key, model, system, user)
         if out:
