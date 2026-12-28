@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """每日一文：生成文章 -> 归档到 articles/ -> 发送邮件。
 
-仅依赖标准库。优先使用 MIMO_API_KEY（MiMo 系列端点），失败时回退 GitHub Models。
+仅依赖标准库。优先使用 MIMO_API_KEY（MiMo 系列端点），
+可选备用通道：EXTRA_BASE_URL / EXTRA_API_KEY / EXTRA_MODEL（OpenAI 兼容）。
 """
 
 from __future__ import annotations
@@ -88,9 +89,8 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
                                  headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=360) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        content = data["choices"][0]["message"]["content"]
-        return content.strip() if content else None
+            status = getattr(resp, "status", 200)
+            raw = resp.read().decode("utf-8", "replace").lstrip("\ufeff")
     except Exception as exc:  # noqa: BLE001 - 任何通道失败都回退下一个
         body = ""
         if isinstance(exc, urllib.error.HTTPError):
@@ -99,6 +99,13 @@ def _openai_chat(url: str, api_key: str, model: str, system: str, user: str,
             except Exception:  # noqa: BLE001
                 pass
         log(f"  ! openai {url} [{model}]: {exc} {body}")
+        return None
+    try:
+        data = json.loads(raw)
+        content = data["choices"][0]["message"]["content"]
+        return content.strip() if content else None
+    except Exception:  # noqa: BLE001
+        log(f"  ! openai {url} [{model}]: bad response status={status} body={raw[:200]!r}")
         return None
 
 
@@ -135,53 +142,82 @@ def _anthropic_messages(url: str, api_key: str, model: str, system: str, user: s
         return None
 
 
+def _probe_mimo_models(base: str, key: str) -> list[str]:
+    ids: list[str] = []
+    for path in ("/v1/models", "/models", "/anthropic/v1/models"):
+        req = urllib.request.Request(
+            f"{base}{path}",
+            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                raw = resp.read().decode("utf-8", "replace").lstrip("\ufeff")
+        except Exception as exc:  # noqa: BLE001
+            log(f"  models probe {path}: {exc}")
+            continue
+        log(f"  models probe {path}: {raw[:500]}")
+        try:
+            data = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        items = data.get("data") or data.get("models") or []
+        for it in items:
+            if isinstance(it, dict):
+                mid = it.get("id") or it.get("name") or it.get("model")
+                if mid:
+                    ids.append(str(mid))
+            elif isinstance(it, str):
+                ids.append(it)
+    return ids
+
+
 def _try_mimo(system: str, user: str) -> str | None:
     key = os.environ.get("MIMO_API_KEY", "").strip()
     if not key:
         log("MIMO_API_KEY 未配置，跳过")
         return None
     base = os.environ.get("MIMO_BASE_URL", "https://token-plan-cn.xiaomimimo.com").rstrip("/")
-    for model in ("mimo-v2.5-pro", "mimo-v2.5"):
+
+    candidates: list[str] = []
+    for mid in _probe_mimo_models(base, key):
+        if mid not in candidates:
+            candidates.append(mid)
+    for extra in ("mimo-v2.5-pro", "mimo-v2.5", "MiMo-V2.5-Pro", "MiMo-V2.5",
+                  "mimo-v2.5-pro-chat", "mimo-v2.5-chat", "MiMo-7B-RL", "MiMo"):
+        if extra not in candidates:
+            candidates.append(extra)
+    log(f"  MiMo 候选模型({len(candidates)}): {candidates[:12]}")
+
+    for model in candidates[:15]:
         out = _openai_chat(f"{base}/v1/chat/completions", key, model, system, user)
         if out:
             log(f"  LLM: MiMo openai-compat {model}")
             return out
-    for model in ("mimo-v2.5-pro", "mimo-v2.5"):
+    for model in candidates[:6]:
         out = _anthropic_messages(f"{base}/anthropic/v1/messages", key, model, system, user)
         if out:
             log(f"  LLM: MiMo anthropic {model}")
             return out
-        out = _openai_chat(f"{base}/anthropic/chat/completions", key, model, system, user)
-        if out:
-            log(f"  LLM: MiMo /anthropic/chat {model}")
-            return out
     return None
 
 
-def _try_github_models(system: str, user: str) -> str | None:
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
-    if not token:
-        log("GITHUB_TOKEN 未配置，跳过 GitHub Models")
+def _try_extra_openai(system: str, user: str) -> str | None:
+    """可选备用通道：EXTRA_BASE_URL + EXTRA_API_KEY + EXTRA_MODEL（OpenAI 兼容）。"""
+    base = os.environ.get("EXTRA_BASE_URL", "").strip().rstrip("/")
+    key = os.environ.get("EXTRA_API_KEY", "").strip()
+    model = os.environ.get("EXTRA_MODEL", "").strip()
+    if not (base and key and model):
+        log("备用 EXTRA_* 通道未配置，跳过")
         return None
-    for model in ("openai/gpt-4o-mini", "openai/gpt-4.1-mini", "openai/gpt-4o",
-                  "deepseek/DeepSeek-V3", "openai/gpt-4.1"):
-        out = _openai_chat("https://models.github.ai/inference/chat/completions",
-                           token, model, system, user)
-        if out:
-            log(f"  LLM: GitHub Models {model}")
-            return out
-    # 旧 Azure 入口作为最后兜底
-    for model in ("openai/gpt-4o-mini", "openai/gpt-4o"):
-        out = _openai_chat("https://models.inference.ai.azure.com/chat/completions",
-                           token, model, system, user)
-        if out:
-            log(f"  LLM: Azure Models {model}")
-            return out
-    return None
+    out = _openai_chat(f"{base}/chat/completions", key, model, system, user)
+    if out:
+        log(f"  LLM: EXTRA {model}")
+    return out
 
 
 def generate_article(system: str, user: str) -> str:
-    for name, fn in (("MiMo", _try_mimo), ("GitHub Models", _try_github_models)):
+    for name, fn in (("MiMo", _try_mimo), ("备用 EXTRA 通道", _try_extra_openai)):
         log(f"尝试生成通道: {name}")
         out = fn(system, user)
         if out:
@@ -445,9 +481,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    test_mode = "--test-llm" in sys.argv
     try:
         sys.exit(main())
     except Exception as exc:  # noqa: BLE001
         log(f"失败: {exc}")
-        send_failure_notice(exc)
+        if not test_mode:
+            send_failure_notice(exc)
         sys.exit(1)
